@@ -1,0 +1,61 @@
+# Fly.io config for the Amphoreus frontend.
+#
+# This is the ONLY publicly reachable piece of Amphoreus. It sits behind
+# Cloudflare Access (email allowlist) which enforces identity before any
+# request reaches this machine. See DEPLOY.md for the CF Access setup.
+#
+# Deploy from the frontend dir:
+#   fly deploy --config fly.toml
+
+app            = "cyrene"
+primary_region = "sjc"   # match backend region to keep the proxy hop cheap
+
+[build]
+  dockerfile = "Dockerfile"
+  # BACKEND_URL is baked into the Next.js routes manifest at `next build`
+  # time, so it has to be a Docker build ARG, not a runtime env var.
+  # If you rename the backend app, update this AND redeploy the frontend.
+  #
+  # NEXT_PUBLIC_SUPABASE_* must also be build-time ARGs: Next.js inlines
+  # anything prefixed NEXT_PUBLIC_ into the client bundle during
+  # ``next build``. Setting them as runtime Fly secrets would not reach
+  # the compiled JS. The publishable key is browser-safe by design
+  # (Supabase's RLS policies gate actual access), so committing it here
+  # is fine.
+  [build.args]
+    BACKEND_URL = "http://amphoreus.internal:8000"
+    NEXT_PUBLIC_SUPABASE_URL = "https://umohgnhagnjoxbamhjmp.supabase.co"
+    NEXT_PUBLIC_SUPABASE_ANON_KEY = "sb_publishable_G9yNhvdfhEbY3BBCIHY4yQ_PxHtpAZ3"
+
+[env]
+  NODE_ENV             = "production"
+  PORT                 = "3000"
+  NEXT_TELEMETRY_DISABLED = "1"
+  # Runtime BACKEND_URL for Next.js Route Handlers that proxy SSE
+  # (src/app/api/ghostwriter/sandbox/stream/route.ts and friends).
+  # Same value as the build-time ARG above — rewrites() uses the
+  # baked-in one, route handlers use this runtime one. Keep in sync.
+  BACKEND_URL          = "http://amphoreus.internal:8000"
+
+[http_service]
+  internal_port       = 3000
+  force_https         = true
+  auto_stop_machines  = "stop"
+  auto_start_machines = true
+  min_machines_running = 1   # always-on so Cloudflare never sees a cold start
+  processes           = ["app"]
+
+  [http_service.concurrency]
+    type       = "requests"
+    hard_limit = 200
+    soft_limit = 150
+
+[[vm]]
+  size     = "shared-cpu-1x"
+  memory   = "512mb"
+  cpu_kind = "shared"
+  cpus     = 1
+
+[[restart]]
+  policy = "on-failure"
+  retries = 3
